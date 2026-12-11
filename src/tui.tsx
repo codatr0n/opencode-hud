@@ -97,9 +97,7 @@ function GitStatus(props: GitStatusProps) {
           <text
             flexShrink={1}
             fg={
-              dirty()
-                ? props.context.theme.text.feedback.warning.base
-                : props.context.theme.text.feedback.success.base
+              dirty() ? props.context.theme.text.feedback.warning.base : props.context.theme.text.feedback.success.base
             }
             minWidth={0}
             truncate
