@@ -1,5 +1,10 @@
 # OpenCode HUD
 
+> [!NOTE]
+> This is a maintained fork of [ndom91/opencode-hud](https://github.com/ndom91/opencode-hud),
+> updated for OpenCode >= 2.4.4 (effect 4.1.0 / `@opencode/plugin` SDK) and the current
+> theme token API. See [Fork Maintenance](#fork-maintenance) for install and release details.
+
 [![npm version](https://img.shields.io/npm/v/%40ndom91/opencode-hud?style=flat-square&logo=npm&logoColor=white&label=npm)](https://www.npmjs.com/package/@ndom91/opencode-hud)
 [![npm downloads](https://img.shields.io/npm/dw/%40ndom91/opencode-hud?style=flat-square&logo=npm&logoColor=white&label=downloads)](https://www.npmjs.com/package/@ndom91/opencode-hud)
 [![license](https://img.shields.io/github/license/ndom91/opencode-hud?style=flat-square&label=license)](./LICENSE)
@@ -106,7 +111,67 @@ open a session to see the HUD under the prompt.
 
 > [!NOTE]
 > The OpenCode 2 plugin API is beta and liable to change. Please check [NOTES.md](./NOTES.md) and validate
-against the installed `@opencode-ai/plugin` runtime types if making changes.
+against the installed `@opencode/plugin` runtime types if making changes.
+
+## Fork Maintenance
+
+This fork is maintained at **`codatr0n/opencode-hud`**. Remotes in the working clone:
+
+| Remote | URL | Purpose |
+| --- | --- | --- |
+| `origin` | `https://github.com/codatr0n/opencode-hud` | Push target, release tags, installs |
+| `upstream` | `https://github.com/ndom91/opencode-hud` | Original project (currently dormant); fetch only |
+
+### Installing this fork
+
+On any machine:
+
+```sh
+opencode plugin add codatr0n/opencode-hud
+```
+
+or in `opencode.jsonc` / `cli.json`:
+
+```jsonc
+{ "plugins": ["codatr0n/opencode-hud"] }
+```
+
+For day-to-day development on the maintainer machine, point the config at the local
+clone instead (`"plugins": ["/Users/funk/code/opencode-hud"]`) — the server watches and
+hot-reloads it, and the TUI picks up changes on next session start.
+
+### Bumping and releasing
+
+1. Validate: `pnpm typecheck && pnpm test && pnpm format`
+2. Bump `version` in `package.json` using `0.2.x-fork.N` so it never collides with a
+   potential future upstream release
+3. Commit and tag:
+   ```sh
+   git commit -am "chore: release <version>"
+   git tag -a v<version> -m "<summary>"
+   git push origin main --follow-tags
+   ```
+4. Publish the GitHub release (the `--target` flag is required because the tag is fork
+   local):
+   ```sh
+   gh release create v<version> -R codatr0n/opencode-hud --target main \
+     --title "<version>" --notes "<changes>"
+   ```
+
+### Syncing from upstream
+
+If the original repo becomes active again:
+
+```sh
+git fetch upstream
+git log --oneline main..upstream/main   # review what changed
+git merge upstream/main                 # resolve; re-check theme + SDK pins
+```
+
+After merging, re-validate against the pinned `@opencode/plugin` version: the plugin
+breaks if its schema chain uses effect APIs renamed or removed in the effect version
+OpenCode bundles (e.g. the `Schema.isStartsWith` → `isStartingWith` rename that broke
+0.2.3 on OpenCode 2.4.4).
 
 ## License
 
