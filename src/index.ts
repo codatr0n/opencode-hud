@@ -1,7 +1,6 @@
-import { Plugin } from "@opencode-ai/plugin";
+import { Plugin } from "@opencode/plugin";
 
 export default Plugin.define({
   id: "opencode-hud",
-  tui: true,
   setup() {},
 });

@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { Plugin } from "@opencode-ai/plugin/tui";
+import { Plugin } from "@opencode/plugin/tui";
 import { onMount } from "solid-js";
 
 function json(value: unknown) {
