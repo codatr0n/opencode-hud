@@ -98,8 +98,8 @@ function GitStatus(props: GitStatusProps) {
             flexShrink={1}
             fg={
               dirty()
-                ? props.context.theme.text.feedback.warning.default
-                : props.context.theme.text.feedback.success.default
+                ? props.context.theme.text.feedback.warning.base
+                : props.context.theme.text.feedback.success.base
             }
             minWidth={0}
             truncate
@@ -113,11 +113,11 @@ function GitStatus(props: GitStatusProps) {
         )}
       </Show>
       <Show when={!props.branch && dirty()}>
-        <text fg={props.context.theme.text.feedback.warning.default}> *</text>
+        <text fg={props.context.theme.text.feedback.warning.base}> *</text>
       </Show>
       <Show when={summary()}>
         {(value) => (
-          <text flexShrink={1} fg={props.context.theme.text.subdued} minWidth={0} truncate wrapMode="none">
+          <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
             {" "}
             {value()}
           </text>
@@ -133,7 +133,7 @@ function ToolActivity(props: ToolActivityProps) {
   return (
     <Show when={activities().length > 0}>
       <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
-        <text flexShrink={0} fg={props.context.theme.text.subdued} wrapMode="none">
+        <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
           Tools
         </text>
         <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
@@ -157,7 +157,7 @@ function ToolFailure(props: ToolActivityProps & { readonly now: number }) {
   return (
     <Show when={failure()}>
       {(tool) => (
-        <text fg={props.context.theme.text.feedback.error.default} wrapMode="none">
+        <text fg={props.context.theme.text.feedback.error.base} wrapMode="none">
           ! {tool().name} failed
         </text>
       )}
@@ -230,7 +230,7 @@ function AgentActivity(props: AgentActivityProps) {
   return (
     <Show when={agents().length > 0}>
       <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
-        <text flexShrink={0} fg={props.context.theme.text.subdued} wrapMode="none">
+        <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
           Agents
         </text>
         <box flexDirection="column" flexShrink={1} minWidth={0}>
@@ -238,7 +238,7 @@ function AgentActivity(props: AgentActivityProps) {
             {(agent) => (
               <text
                 flexShrink={1}
-                fg={props.context.theme.text.status.running.default}
+                fg={props.context.theme.text.action.primary.base}
                 minWidth={0}
                 truncate
                 wrapMode="none"
@@ -268,13 +268,13 @@ function CompactionActivity(props: {
     <>
       <Show when={compaction()}>
         {(value) => (
-          <text fg={props.context.theme.text.status.running.default} wrapMode="none">
+          <text fg={props.context.theme.text.action.primary.base} wrapMode="none">
             ◐ Compacting ({value().reason})
           </text>
         )}
       </Show>
       <Show when={!compaction() && compactionWarning(props.usage)}>
-        <text fg={props.context.theme.text.feedback.warning.default} wrapMode="none">
+        <text fg={props.context.theme.text.feedback.warning.base} wrapMode="none">
           ! Context {props.usage}% · compaction likely soon
         </text>
       </Show>
@@ -292,7 +292,7 @@ function ShellActivity(props: {
   return (
     <Show when={shells().length > 0}>
       <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
-        <text flexShrink={0} fg={props.context.theme.text.subdued} wrapMode="none">
+        <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
           Shell
         </text>
         <box flexDirection="column" flexShrink={1} minWidth={0}>
@@ -300,7 +300,7 @@ function ShellActivity(props: {
             {(shell) => (
               <text
                 flexShrink={1}
-                fg={props.context.theme.text.status.running.default}
+                fg={props.context.theme.text.action.primary.base}
                 minWidth={0}
                 truncate
                 wrapMode="none"
@@ -356,7 +356,7 @@ function CodexUsageStatus(props: { readonly context: Plugin.Context; readonly se
   return (
     <Show when={usage()}>
       {(value) => (
-        <text flexShrink={1} fg={props.context.theme.text.subdued} minWidth={0} truncate wrapMode="none">
+        <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
           {props.separator ? "· " : ""}
           {codexUsageText(value())}
         </text>
@@ -440,11 +440,11 @@ function Hud(props: HudProps) {
     <box flexDirection="column" flexShrink={1} minWidth={0}>
       <Show when={projectPath()}>
         <box flexDirection="row" flexShrink={1} minWidth={0}>
-          <text flexShrink={1} fg={props.context.theme.text.default} minWidth={0} truncate wrapMode="none">
+          <text flexShrink={1} fg={props.context.theme.text.base} minWidth={0} truncate wrapMode="none">
             {projectPath()}
           </text>
           <Show when={props.options.git && branch()}>
-            <text fg={props.context.theme.text.subdued}>:</text>
+            <text fg={props.context.theme.text.muted}>:</text>
           </Show>
           <Show when={props.options.git}>
             <GitStatus branch={branch()} context={props.context} />
@@ -454,7 +454,7 @@ function Hud(props: HudProps) {
       <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
         <Show when={props.options.context && context()?.text}>
           {(text) => (
-            <text flexShrink={1} fg={props.context.theme.text.subdued} minWidth={0} truncate wrapMode="none">
+            <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
               {text()}
             </text>
           )}
@@ -484,9 +484,9 @@ function Hud(props: HudProps) {
 }
 
 function toolColor(context: Plugin.Context, status: "completed" | "error" | "running") {
-  if (status === "completed") return context.theme.text.feedback.success.default;
-  if (status === "error") return context.theme.text.feedback.error.default;
-  return context.theme.text.status.running.default;
+  if (status === "completed") return context.theme.text.feedback.success.base;
+  if (status === "error") return context.theme.text.feedback.error.base;
+  return context.theme.text.action.primary.base;
 }
 
 function toolMark(status: "completed" | "error" | "running"): string {
