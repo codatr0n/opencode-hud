@@ -1,23 +1,29 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-
+import { loadShortcutHints } from "./cli-settings.js";
 import { type CodexUsage, codexUsageText, loadCodexUsage } from "./codex-usage.js";
 import {
+  cacheHitText,
   compactionWarning,
   contextPercent,
   contextUsage,
+  costText,
   elapsedTime,
   gitSummary,
+  modelBadge,
   modelRef,
+  projectNameFromPath,
   recentToolFailure,
+  sessionTokensText,
   toolActivity,
 } from "./hud-format.js";
-import { type HudOptions, hudOptions } from "./hud-options.js";
+import { type HudOptions, hudOptions, replacesBuiltInFooter } from "./hud-options.js";
 
 type GitStatusProps = {
   readonly branch?: string;
   readonly context: Plugin.Context;
+  readonly stats: boolean;
 };
 
 type ToolActivityProps = {
@@ -35,6 +41,7 @@ type AgentActivityProps = {
 };
 
 type HudProps = {
+  readonly commandHint: boolean;
   readonly context: Plugin.Context;
   readonly options: HudOptions;
   readonly sessionID: () => string | undefined;
@@ -42,6 +49,8 @@ type HudProps = {
 
 const TOOL_HISTORY_MESSAGE_LIMIT = 32;
 const TOOL_HISTORY_PART_LIMIT = 24;
+const SESSION_TITLE_LIMIT = 32;
+const SHORTCUT_HINTS_REFRESH_MS = 5_000;
 const CODEX_USAGE_REFRESH_MS = 30 * 60 * 1_000;
 const CODEX_USAGE_TIMEOUT_MS = 10 * 1_000;
 
@@ -113,7 +122,7 @@ function GitStatus(props: GitStatusProps) {
       <Show when={!props.branch && dirty()}>
         <text fg={props.context.theme.text.feedback.warning.base}> *</text>
       </Show>
-      <Show when={summary()}>
+      <Show when={props.stats && summary()}>
         {(value) => (
           <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
             {" "}
@@ -257,10 +266,12 @@ function AgentActivity(props: AgentActivityProps) {
 function CompactionActivity(props: {
   readonly context: Plugin.Context;
   readonly messages: ToolActivityProps["messages"];
+  readonly threshold: number;
   readonly usage: number | undefined;
 }) {
   const compaction = () =>
     props.messages.findLast((message) => message.type === "compaction" && message.status === "running");
+  const count = () => props.messages.filter((message) => message.type === "compaction").length;
 
   return (
     <>
@@ -271,9 +282,14 @@ function CompactionActivity(props: {
           </text>
         )}
       </Show>
-      <Show when={!compaction() && compactionWarning(props.usage)}>
+      <Show when={!compaction() && compactionWarning(props.usage, props.threshold)}>
         <text fg={props.context.theme.text.feedback.warning.base} wrapMode="none">
-          ! Context {props.usage}% · compaction likely soon
+          ! Context {props.usage}% | compaction likely soon
+        </text>
+      </Show>
+      <Show when={!compaction() && !compactionWarning(props.usage, props.threshold) && count() > 0}>
+        <text fg={props.context.theme.text.muted} wrapMode="none">
+          Compactions: {count()}
         </text>
       </Show>
     </>
@@ -355,7 +371,7 @@ function CodexUsageStatus(props: { readonly context: Plugin.Context; readonly se
     <Show when={usage()}>
       {(value) => (
         <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
-          {props.separator ? "· " : ""}
+          {props.separator ? " | " : ""}
           {codexUsageText(value())}
         </text>
       )}
@@ -365,6 +381,7 @@ function CodexUsageStatus(props: { readonly context: Plugin.Context; readonly se
 
 function Hud(props: HudProps) {
   const [now, setNow] = createSignal(Date.now());
+  const [hintsEnabled, setHintsEnabled] = createSignal(true);
 
   createEffect(() => {
     const sessionID = props.sessionID();
@@ -379,6 +396,23 @@ function Hud(props: HudProps) {
   onMount(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     onCleanup(() => clearInterval(timer));
+  });
+
+  onMount(() => {
+    let active = true;
+    const refresh = async () => {
+      const enabled = await loadShortcutHints();
+      if (active && enabled !== undefined) {
+        setHintsEnabled(enabled);
+      }
+    };
+
+    void refresh();
+    const interval = setInterval(() => void refresh(), SHORTCUT_HINTS_REFRESH_MS);
+    onCleanup(() => {
+      active = false;
+      clearInterval(interval);
+    });
   });
 
   const session = () => {
@@ -399,14 +433,22 @@ function Hud(props: HudProps) {
     return props.context.data.session.message.list(current.id);
   };
   const selectedModel = () => modelRef(session()?.model, messages());
-  const projectPath = () => {
+  const models = createMemo(() => {
+    const current = session();
+    if (!current) {
+      return undefined;
+    }
+
+    return props.context.data.location.model.list(current.location);
+  });
+  const projectName = createMemo(() => {
     const location = props.context.location;
     if (!location) {
       return undefined;
     }
 
-    return props.context.ui.format.path(location.directory);
-  };
+    return projectNameFromPath(location.directory);
+  });
   const branch = () => {
     const location = props.context.location;
     if (!location) {
@@ -415,44 +457,135 @@ function Hud(props: HudProps) {
 
     return props.context.data.location.vcs.info(location)?.branch.current;
   };
-  const context = createMemo(() => {
+  const badge = createMemo(() => {
+    const selected = props.context.ui.model.current();
+    const reference = selected
+      ? { providerID: selected.providerID, id: selected.modelID, variant: selected.variant }
+      : selectedModel();
+
+    return modelBadge(reference, models() ?? [], reference?.variant);
+  });
+  const sessionTitle = createMemo(() => {
+    const title = session()?.title?.trim();
+    if (!title) {
+      return undefined;
+    }
+
+    return title.length > SESSION_TITLE_LIMIT ? `${title.slice(0, SESSION_TITLE_LIMIT - 1)}…` : title;
+  });
+  const sessionDuration = createMemo(() => {
     const current = session();
     if (!current) {
       return undefined;
     }
 
-    const models = props.context.data.location.model.list(current.location);
-    if (!models) {
+    return elapsedTime(now() - current.time.created);
+  });
+  const sessionCost = createMemo(() => costText(session()?.cost));
+  const sessionTokens = createMemo(() => sessionTokensText(session()?.tokens));
+  const cacheHit = createMemo(() => cacheHitText(messages()));
+  const context = createMemo(() => {
+    const current = session();
+    const available = models();
+    if (!current || !available) {
       return undefined;
     }
 
     const input = {
       model: selectedModel(),
-      models,
+      models: available,
       messages: messages(),
     };
 
     return { percent: contextPercent(input), text: contextUsage(input) };
   });
+  const contextColor = () => {
+    const percent = context()?.percent;
+    const theme = props.context.theme;
+    if (percent !== undefined && percent >= props.options.contextCritical) {
+      return theme.text.feedback.error.base;
+    }
+
+    if (percent !== undefined && percent >= props.options.contextWarning) {
+      return theme.text.feedback.warning.base;
+    }
+
+    return theme.text.muted;
+  };
   return (
-    <box flexDirection="column" flexShrink={1} minWidth={0}>
-      <Show when={projectPath()}>
-        <box flexDirection="row" flexShrink={1} minWidth={0}>
-          <text flexShrink={1} fg={props.context.theme.text.base} minWidth={0} truncate wrapMode="none">
-            {projectPath()}
-          </text>
-          <Show when={props.options.git && branch()}>
-            <text fg={props.context.theme.text.muted}>:</text>
-          </Show>
-          <Show when={props.options.git}>
-            <GitStatus branch={branch()} context={props.context} />
+    <box flexDirection="column" flexShrink={1} minWidth={0} width="100%">
+      <Show when={projectName()}>
+        <box flexDirection="row" flexShrink={1} minWidth={0} width="100%">
+          <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0}>
+            <Show when={props.options.model && badge()}>
+              {(text) => (
+                <text flexShrink={0} fg={props.context.theme.text.feedback.info.base} wrapMode="none">
+                  {text()}{" "}
+                </text>
+              )}
+            </Show>
+            <text flexShrink={0} fg={props.context.theme.text.base} wrapMode="none">
+              {projectName()}
+            </text>
+            <Show when={props.options.git && branch()}>
+              <text fg={props.context.theme.text.muted}>{" | "}</text>
+            </Show>
+            <Show when={props.options.git}>
+              <GitStatus branch={branch()} context={props.context} stats={props.options.gitStats} />
+            </Show>
+            <Show when={props.options.session && sessionTitle()}>
+              {(title) => (
+                <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
+                  {" | "}
+                  {title()}
+                </text>
+              )}
+            </Show>
+            <Show when={props.options.version}>
+              <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                {" | "}
+                {`OC v${props.context.app.version.replace(/^v/, "")}`}
+              </text>
+            </Show>
+            <Show when={props.options.session && sessionDuration()}>
+              {(duration) => (
+                <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                  {" | ⏱ "}
+                  {duration()}
+                </text>
+              )}
+            </Show>
+            <Show when={props.options.cost && sessionCost()}>
+              {(cost) => (
+                <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                  {" | "}
+                  {cost()}
+                </text>
+              )}
+            </Show>
+          </box>
+          <Show when={props.commandHint && hintsEnabled()}>
+            <text flexShrink={0} fg={props.context.theme.text.base} wrapMode="none">
+              {commandShortcut(props.context)}
+            </text>
+            <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+              {" commands"}
+            </text>
           </Show>
         </box>
       </Show>
-      <box flexDirection="row" flexShrink={1} gap={1} minWidth={0}>
+      <box flexDirection="row" flexShrink={1} minWidth={0}>
         <Show when={props.options.context && context()?.text}>
           {(text) => (
-            <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
+            <text flexShrink={1} fg={contextColor()} minWidth={0} truncate wrapMode="none">
+              {text()}
+            </text>
+          )}
+        </Show>
+        <Show when={props.options.cache && cacheHit()}>
+          {(text) => (
+            <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+              {" | "}
               {text()}
             </text>
           )}
@@ -460,12 +593,20 @@ function Hud(props: HudProps) {
         <Show when={props.options.codexUsage}>
           <CodexUsageStatus
             context={props.context}
-            separator={props.options.context && context()?.text !== undefined}
+            separator={
+              (props.options.context && context()?.text !== undefined) ||
+              (props.options.cache && cacheHit() !== undefined)
+            }
           />
         </Show>
       </box>
       <Show when={props.options.compaction}>
-        <CompactionActivity context={props.context} messages={messages()} usage={context()?.percent} />
+        <CompactionActivity
+          context={props.context}
+          messages={messages()}
+          threshold={props.options.contextWarning}
+          usage={context()?.percent}
+        />
       </Show>
       <Show when={props.options.shell}>
         <ShellActivity context={props.context} messages={messages()} now={now()} />
@@ -476,6 +617,13 @@ function Hud(props: HudProps) {
       </Show>
       <Show when={props.options.agents && props.sessionID()}>
         {(id) => <AgentActivity context={props.context} now={now()} sessionID={id()} />}
+      </Show>
+      <Show when={props.options.tokens && sessionTokens()}>
+        {(text) => (
+          <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
+            {text()}
+          </text>
+        )}
       </Show>
     </box>
   );
@@ -497,6 +645,12 @@ function isRunningShell(message: SessionMessage): message is ShellMessage {
   return message.type === "shell" && message.status === "running";
 }
 
+// commandShortcut returns the palette binding shown in the restored command hint.
+function commandShortcut(context: Plugin.Context): string {
+  const shortcuts = context.keymap.shortcuts("command.palette.show");
+  return shortcuts[0] ?? "ctrl+p";
+}
+
 function vcsInput(context: Plugin.Context): { readonly location: { readonly directory: string } } | undefined {
   const location = context.location;
   if (!location) {
@@ -510,9 +664,17 @@ export default Plugin.define({
   id: "opencode-hud",
   setup(context) {
     const options = hudOptions(context.options);
-    return context.ui.slot({
-      replace: "prompt.footer.status",
-      render: (input) => <Hud context={context} options={options} sessionID={() => input.sessionID} />,
-    });
+    // The built-in footer shows context tokens, percentage, cache, and cost on the prompt row.
+    // Replace the whole footer only when the HUD duplicates one of them.
+    const replacesFooter = replacesBuiltInFooter(options);
+    const render = (input: { readonly sessionID?: string }) => (
+      <Hud commandHint={replacesFooter} context={context} options={options} sessionID={() => input.sessionID} />
+    );
+
+    if (replacesFooter) {
+      return context.ui.slot({ replace: "prompt.footer", render });
+    }
+
+    return context.ui.slot({ replace: "prompt.footer.status", render });
   },
 });

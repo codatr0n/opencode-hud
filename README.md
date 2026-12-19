@@ -40,15 +40,24 @@ OpenCode downloads and loads the package. Restart OpenCode after changing the co
 
 The default HUD can show the following native TUI data:
 
-- Project path, branch, dirty state, and local change summary.
-- Session context usage, including an amber `compaction likely soon` warning at
-  80% usage and the active compaction state.
+- Project folder name, branch, and dirty state. Local change totals are
+  optional via `gitStats`.
+- Session title and elapsed session time, e.g. `⏱ 1h 37m`.
+- Session cost in USD when the provider reports pricing.
+- Session context usage, colored as it approaches the warning (80%) and
+  critical (90%) thresholds, with a `compaction likely soon` warning, the
+  active compaction state, and a `Compactions: N` count once the session has
+  compacted.
+- Cumulative session tokens with an in/out/cache breakdown, on their own bottom row.
+- Prompt-cache hit rate for the latest turn, e.g. `Cache 99.9%`.
 - Up to two running shell commands and the four most recent tool activities.
 - The most recent failed tool for 15 seconds. A new user turn clears the
   failure row.
 - Up to three running subagents, including elapsed time and their own context
   percentage.
 - Optional Codex 5-hour and weekly usage limits.
+- Optional model badge with its variant, e.g. `[Opus 4.5 high]`. Disabled by
+  default because the input line already shows the selected model.
 
 ## Configuration
 
@@ -62,12 +71,21 @@ package options in `~/.config/opencode/cli.json`:
       "package": "@ndom91/opencode-hud",
       "options": {
         "agents": false,
+        "cache": true,
         "codexUsage": true,
         "compaction": false,
         "context": true,
+        "contextCritical": 90,
+        "contextWarning": 80,
+        "cost": true,
         "git": true,
+        "gitStats": true,
+        "model": true,
+        "session": true,
         "shell": true,
-        "tools": true
+        "tokens": true,
+        "tools": true,
+        "version": true
       }
     }
   ]
@@ -77,12 +95,28 @@ package options in `~/.config/opencode/cli.json`:
 | Option | Controls |
 | --- | --- |
 | `agents` | Running subagents, elapsed time, and context usage |
+| `cache` | Prompt-cache hit rate of the latest turn, e.g. `Cache 99.9%` |
 | `codexUsage` | Disabled by default. Set to `true` to show Codex 5-hour and weekly usage limits. |
 | `compaction` | Active compaction state and the 80% context warning |
 | `context` | Current session context usage |
-| `git` | Branch, dirty state, and change summary |
+| `contextCritical` | Context percentage at which the usage row turns red (default 90) |
+| `contextWarning` | Context percentage at which the usage row turns amber and the compaction warning appears (default 80) |
+| `cost` | Session cost in USD, hidden when the provider reports no pricing |
+| `git` | Branch and dirty state |
+| `gitStats` | Disabled by default. Set to `true` to show local change totals (added/removed lines and file counts). |
+| `model` | Disabled by default. Set to `true` to show the model badge with its variant. |
+| `session` | Session title and elapsed session time |
 | `shell` | Running shell commands |
+| `tokens` | Cumulative session tokens with an in/out/cache breakdown, on their own bottom row |
 | `tools` | Recent tool activity and brief tool-failure row |
+| `version` | Disabled by default. Set to `true` to show the OpenCode version, e.g. `OC v2.6.4`. |
+
+OpenCode's built-in footer shows context tokens, percentage, cache, and cost on
+the right of the prompt row. To avoid duplicates, the HUD replaces that built-in
+contribution whenever `context`, `cache`, or `cost` is enabled (the default).
+Disable all three to keep the built-in footer. When the HUD replaces the footer,
+it re-renders the palette hint (`ctrl+p commands`) itself, following OpenCode's
+"Shortcut hints" setting (`prompt.hints` in `cli.json`, on by default).
 
 ## Local Development
 
@@ -106,8 +140,9 @@ Start OpenCode from this repository:
 opencode2 .
 ```
 
-OpenCode discovers `.opencode/plugins/tui/status.tsx` automatically. Start or
-open a session to see the HUD under the prompt.
+OpenCode discovers `.opencode/plugins/opencode-hud/tui.ts` automatically (plugin
+folders under `.opencode/plugins/<name>/` expose their TUI entrypoint as `tui.ts`).
+Start or open a session to see the HUD under the prompt.
 
 > [!NOTE]
 > The OpenCode 2 plugin API is beta and liable to change. Please check [NOTES.md](./NOTES.md) and validate

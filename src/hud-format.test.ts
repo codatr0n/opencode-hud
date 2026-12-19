@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import {
   type ContextInput,
+  cacheHitText,
   compactionWarning,
   contextPercent,
   contextUsage,
+  costText,
   elapsedTime,
   gitSummary,
+  modelBadge,
   modelRef,
+  projectNameFromPath,
   recentToolFailure,
+  sessionTokensText,
   toolActivity,
 } from "./hud-format.js";
 
@@ -23,6 +28,112 @@ describe("modelRef", () => {
     expect(
       modelRef(undefined, [{ type: "assistant", model: { providerID: "anthropic", id: "claude-sonnet" } }]),
     ).toEqual({ providerID: "anthropic", id: "claude-sonnet" });
+  });
+});
+
+describe("modelBadge", () => {
+  const models = [
+    {
+      providerID: "anthropic",
+      id: "claude-opus-4-5",
+      limit: { context: 200_000 },
+      name: "Claude Opus 4.5 (1M context)",
+    },
+  ];
+
+  it("formats the model name without the Claude prefix or window suffix", () => {
+    expect(modelBadge({ providerID: "anthropic", id: "claude-opus-4-5" }, models)).toBe("[Opus 4.5]");
+  });
+
+  it("appends the variant to the badge", () => {
+    expect(modelBadge({ providerID: "anthropic", id: "claude-opus-4-5", variant: "high" }, models, "high")).toBe(
+      "[Opus 4.5 high]",
+    );
+  });
+
+  it("falls back to the model id without a matching catalog entry", () => {
+    expect(modelBadge({ providerID: "openai", id: "gpt-5.6" }, models)).toBe("[gpt-5.6]");
+  });
+
+  it("omits the badge without a selected model", () => {
+    expect(modelBadge(undefined, models)).toBeUndefined();
+  });
+});
+
+describe("costText", () => {
+  it("formats native USD session cost", () => {
+    expect(costText(12.344)).toBe("$12.34");
+    expect(costText(0.456)).toBe("$0.46");
+    expect(costText(0.0043)).toBe("$0.0043");
+  });
+
+  it("hides free, unpriced, and invalid costs", () => {
+    expect(costText(0)).toBeUndefined();
+    expect(costText(-1)).toBeUndefined();
+    expect(costText(undefined)).toBeUndefined();
+    expect(costText(Number.NaN)).toBeUndefined();
+  });
+});
+
+describe("projectNameFromPath", () => {
+  it("returns the trailing folder name", () => {
+    expect(projectNameFromPath("/Users/dev/Documents/opencode-hud")).toBe("opencode-hud");
+    expect(projectNameFromPath("/Users/dev/opencode-hud/")).toBe("opencode-hud");
+  });
+
+  it("omits the name for root or empty paths", () => {
+    expect(projectNameFromPath("/")).toBeUndefined();
+    expect(projectNameFromPath("")).toBeUndefined();
+  });
+});
+
+describe("sessionTokensText", () => {
+  it("formats cumulative tokens with an in, out, and cache breakdown", () => {
+    expect(sessionTokensText({ input: 1_000, output: 500, reasoning: 0, cache: { read: 2_000, write: 100 } })).toBe(
+      "Tokens 3.6k (in: 1.0k, out: 500, cache: 2.1k)",
+    );
+  });
+
+  it("uses an uppercase M for millions to avoid clashing with minutes", () => {
+    expect(
+      sessionTokensText({ input: 2_500_000, output: 500_000, reasoning: 0, cache: { read: 1_000_000, write: 0 } }),
+    ).toBe("Tokens 4.0M (in: 2.5M, out: 500k, cache: 1.0M)");
+  });
+
+  it("omits empty, missing, and invalid totals", () => {
+    expect(sessionTokensText(undefined)).toBeUndefined();
+    expect(sessionTokensText({ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })).toBeUndefined();
+    expect(
+      sessionTokensText({ input: Number.NaN, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }),
+    ).toBeUndefined();
+  });
+});
+
+describe("cacheHitText", () => {
+  it("formats the cache hit rate of the latest assistant turn", () => {
+    expect(
+      cacheHitText([
+        { type: "assistant", tokens: { input: 300, output: 0, reasoning: 0, cache: { read: 299_700, write: 0 } } },
+      ]),
+    ).toBe("Cache 99.9%");
+  });
+
+  it("snaps a perfect hit rate to 100 percent", () => {
+    expect(
+      cacheHitText([
+        { type: "assistant", tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 100, write: 0 } } },
+      ]),
+    ).toBe("Cache 100%");
+  });
+
+  it("omits the rate without tokens or without cache and input", () => {
+    expect(cacheHitText([])).toBeUndefined();
+    expect(cacheHitText([{ type: "assistant" }])).toBeUndefined();
+    expect(
+      cacheHitText([
+        { type: "assistant", tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+      ]),
+    ).toBeUndefined();
   });
 });
 
@@ -137,15 +248,20 @@ describe("contextPercent", () => {
 });
 
 describe("compactionWarning", () => {
-  it("warns when context usage reaches 80 percent", () => {
-    expect(compactionWarning(79)).toBe(false);
-    expect(compactionWarning(80)).toBe(true);
-    expect(compactionWarning(100)).toBe(true);
+  it("warns when context usage reaches the threshold", () => {
+    expect(compactionWarning(79, 80)).toBe(false);
+    expect(compactionWarning(80, 80)).toBe(true);
+    expect(compactionWarning(100, 80)).toBe(true);
+  });
+
+  it("honors a custom threshold", () => {
+    expect(compactionWarning(70, 70)).toBe(true);
+    expect(compactionWarning(71, 90)).toBe(false);
   });
 
   it("omits the warning without a valid context percentage", () => {
-    expect(compactionWarning(undefined)).toBe(false);
-    expect(compactionWarning(Number.NaN)).toBe(false);
+    expect(compactionWarning(undefined, 80)).toBe(false);
+    expect(compactionWarning(Number.NaN, 80)).toBe(false);
   });
 });
 

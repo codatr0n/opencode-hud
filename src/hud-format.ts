@@ -1,7 +1,6 @@
 const BAR_WIDTH = 16;
 const BLOCK_EMPTY = "░";
 const BLOCK_FILLED = "█";
-const COMPACTION_WARNING_PERCENT = 80;
 const TOOL_FAILURE_VISIBLE_MS = 15_000;
 
 export type AssistantMessage = {
@@ -19,6 +18,7 @@ export type ContextInput = {
 export type ContextModel = {
   readonly id: string;
   readonly limit: { readonly context: number };
+  readonly name?: string;
   readonly providerID: string;
 };
 
@@ -27,6 +27,7 @@ export type Message = AssistantMessage | { readonly type: string };
 export type ModelRef = {
   readonly id: string;
   readonly providerID: string;
+  readonly variant?: string;
 };
 
 export type TokenUsage = {
@@ -70,8 +71,8 @@ export function contextPercent(input: ContextInput): number | undefined {
 }
 
 // compactionWarning identifies context windows likely to trigger automatic compaction soon.
-export function compactionWarning(percent: number | undefined): boolean {
-  return percent !== undefined && Number.isFinite(percent) && percent >= COMPACTION_WARNING_PERCENT;
+export function compactionWarning(percent: number | undefined, threshold: number): boolean {
+  return percent !== undefined && Number.isFinite(percent) && percent >= threshold;
 }
 
 // recentToolFailure returns the newest failure until its brief HUD visibility window expires.
@@ -126,6 +127,88 @@ export function modelRef(model: ModelRef | undefined, messages: readonly Message
   }
 
   return latestAssistant(messages)?.model;
+}
+
+// modelBadge formats the selected model as a bracketed badge, appending the variant when present.
+export function modelBadge(
+  model: ModelRef | undefined,
+  models: readonly ContextModel[],
+  variant?: string,
+): string | undefined {
+  if (!model) {
+    return undefined;
+  }
+
+  const info = models.find((candidate) => candidate.providerID === model.providerID && candidate.id === model.id);
+  const label = modelLabel(info, model.id);
+  const suffix = variant && variant.trim().length > 0 ? ` ${variant.trim()}` : "";
+
+  return `[${label}${suffix}]`;
+}
+
+// costText formats a native USD session cost, hiding free or unpriced sessions.
+export function costText(cost: number | undefined): string | undefined {
+  if (cost === undefined || !Number.isFinite(cost) || cost <= 0) {
+    return undefined;
+  }
+
+  if (cost < 0.01) {
+    return `$${cost.toFixed(4)}`;
+  }
+
+  return `$${cost.toFixed(2)}`;
+}
+
+// projectNameFromPath returns the trailing folder name for the compact project segment.
+export function projectNameFromPath(directory: string): string | undefined {
+  const name = directory.replace(/\/+$/, "").split("/").pop();
+  return name !== undefined && name.length > 0 ? name : undefined;
+}
+
+// sessionTokensText formats cumulative session token totals with an in/out/cache breakdown.
+export function sessionTokensText(tokens: TokenUsage | undefined): string | undefined {
+  if (!tokens) {
+    return undefined;
+  }
+
+  const total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
+  if (!nonNegative(total) || total <= 0) {
+    return undefined;
+  }
+
+  const cache = tokens.cache.read + tokens.cache.write;
+  return `Tokens ${formatTokens(total)} (in: ${formatTokens(tokens.input)}, out: ${formatTokens(tokens.output)}, cache: ${formatTokens(cache)})`;
+}
+
+// cacheHitText formats the prompt-cache hit rate of the latest assistant turn,
+// counting input tokens served from cache against fresh input.
+export function cacheHitText(messages: readonly Message[]): string | undefined {
+  const tokens = latestAssistantWithTokens(messages)?.tokens;
+  if (!tokens) {
+    return undefined;
+  }
+
+  const denominator = tokens.cache.read + tokens.input;
+  if (!nonNegative(denominator) || denominator <= 0 || !nonNegative(tokens.cache.read)) {
+    return undefined;
+  }
+
+  const percent = (tokens.cache.read / denominator) * 100;
+  const text = percent.toFixed(1);
+  return `Cache ${text === "100.0" ? "100" : text}%`;
+}
+
+function modelLabel(info: ContextModel | undefined, fallback: string): string {
+  const name = info?.name?.trim();
+  if (!name) {
+    return fallback;
+  }
+
+  const cleaned = name
+    .replace(/^Claude\s+/i, "")
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .trim();
+  return cleaned.length > 0 ? cleaned : fallback;
 }
 
 // gitSummary formats local file changes returned by OpenCode's VCS status endpoint.
@@ -214,7 +297,7 @@ function formatTokens(tokens: number): string {
     return `${Math.round(tokens / 1_000)}k`;
   }
 
-  return `${(tokens / 1_000_000).toFixed(1)}m`;
+  return `${(tokens / 1_000_000).toFixed(1)}M`;
 }
 
 function latestAssistant(messages: readonly Message[]): AssistantMessage | undefined {
