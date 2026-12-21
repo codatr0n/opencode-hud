@@ -39,7 +39,10 @@ export type TokenUsage = {
 
 export type Tool = {
   readonly name: string;
-  readonly state: { readonly status: "streaming" | "running" | "completed" | "error" };
+  readonly state: {
+    readonly status: "streaming" | "running" | "completed" | "error";
+    readonly input?: unknown;
+  };
   readonly time?: { readonly completed?: number; readonly created: number };
 };
 
@@ -47,6 +50,7 @@ export type ToolActivity = {
   readonly count: number;
   readonly name: string;
   readonly status: "completed" | "error" | "running";
+  readonly target?: string;
 };
 
 export type VcsFile = {
@@ -211,10 +215,15 @@ function modelLabel(info: ContextModel | undefined, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-// gitSummary formats local file changes returned by OpenCode's VCS status endpoint.
-export function gitSummary(files: readonly VcsFile[]): string | undefined {
+export type GitStatSegment = {
+  readonly text: string;
+  readonly kind: "added" | "deleted" | "modified";
+};
+
+// gitStats builds the line and file change segments shown after the git branch.
+export function gitStats(files: readonly VcsFile[]): readonly GitStatSegment[] {
   if (files.length === 0) {
-    return undefined;
+    return [];
   }
 
   let additions = 0;
@@ -232,17 +241,19 @@ export function gitSummary(files: readonly VcsFile[]): string | undefined {
     if (file.status === "modified") modified += 1;
   }
 
-  const parts = [`+${additions}`, `-${deletions}`];
-  if (modified > 0) parts.push(`M${modified}`);
-  if (added > 0) parts.push(`A${added}`);
-  if (deleted > 0) parts.push(`D${deleted}`);
+  const segments: GitStatSegment[] = [];
+  if (additions > 0) segments.push({ text: `+${additions}`, kind: "added" });
+  if (deletions > 0) segments.push({ text: `-${deletions}`, kind: "deleted" });
+  if (modified > 0) segments.push({ text: `M${modified}`, kind: "modified" });
+  if (added > 0) segments.push({ text: `A${added}`, kind: "added" });
+  if (deleted > 0) segments.push({ text: `D${deleted}`, kind: "deleted" });
 
-  return parts.join(" ");
+  return segments;
 }
 
 // toolActivity groups a session's tool parts by state and name for a compact HUD row.
 export function toolActivity(tools: readonly Tool[]): readonly ToolActivity[] {
-  const activities = new Map<string, { count: number; name: string; status: "completed" | "error" | "running" }>();
+  const activities = new Map<string, ToolActivity>();
 
   for (const tool of tools) {
     const status = tool.state.status === "streaming" || tool.state.status === "running" ? "running" : tool.state.status;
@@ -254,10 +265,49 @@ export function toolActivity(tools: readonly Tool[]): readonly ToolActivity[] {
       continue;
     }
 
-    activities.set(key, { name: tool.name, status, count: 1 });
+    const target = status === "running" ? toolTarget(tool.state.input) : undefined;
+    activities.set(key, { name: tool.name, status, count: 1, target });
   }
 
   return [...activities.values()];
+}
+
+const TOOL_TARGET_KEYS = ["path", "command", "url", "pattern", "query"] as const;
+const TOOL_TARGET_MAX_LENGTH = 32;
+
+// toolTarget extracts a short human-readable target (file, command, url) from a tool input object.
+export function toolTarget(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null) {
+    return undefined;
+  }
+
+  const record = input as Record<string, unknown>;
+  for (const key of TOOL_TARGET_KEYS) {
+    const value = record[key];
+    if (typeof value !== "string") {
+      continue;
+    }
+
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    if (key === "path") {
+      const name = projectNameFromPath(trimmed);
+      if (name !== undefined) {
+        return name;
+      }
+    }
+
+    return shortenValue(trimmed, TOOL_TARGET_MAX_LENGTH);
+  }
+
+  return undefined;
+}
+
+function shortenValue(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 export function elapsedTime(milliseconds: number): string {

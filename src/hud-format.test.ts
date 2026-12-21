@@ -8,13 +8,14 @@ import {
   contextUsage,
   costText,
   elapsedTime,
-  gitSummary,
+  gitStats,
   modelBadge,
   modelRef,
   projectNameFromPath,
   recentToolFailure,
   sessionTokensText,
   toolActivity,
+  toolTarget,
 } from "./hud-format.js";
 
 const context = (input: Partial<ContextInput>): ContextInput => ({
@@ -265,19 +266,29 @@ describe("compactionWarning", () => {
   });
 });
 
-describe("gitSummary", () => {
-  it("formats line and file-change totals", () => {
+describe("gitStats", () => {
+  it("builds colored line and file-change segments", () => {
     expect(
-      gitSummary([
+      gitStats([
         { status: "modified", additions: 2, deletions: 1 },
         { status: "added", additions: 3, deletions: 0 },
         { status: "deleted", additions: 0, deletions: 4 },
       ]),
-    ).toBe("+5 -5 M1 A1 D1");
+    ).toEqual([
+      { text: "+5", kind: "added" },
+      { text: "-5", kind: "deleted" },
+      { text: "M1", kind: "modified" },
+      { text: "A1", kind: "added" },
+      { text: "D1", kind: "deleted" },
+    ]);
   });
 
-  it("omits a clean worktree", () => {
-    expect(gitSummary([])).toBeUndefined();
+  it("omits zero segments and returns none for a clean worktree", () => {
+    expect(gitStats([{ status: "deleted", additions: 0, deletions: 4 }])).toEqual([
+      { text: "-4", kind: "deleted" },
+      { text: "D1", kind: "deleted" },
+    ]);
+    expect(gitStats([])).toEqual([]);
   });
 });
 
@@ -313,6 +324,46 @@ describe("toolActivity", () => {
       { name: "Write", status: "completed", count: 1 },
       { name: "Glob", status: "completed", count: 1 },
       { name: "Read", status: "completed", count: 2 },
+    ]);
+  });
+});
+
+describe("toolTarget", () => {
+  it("extracts the basename for path inputs", () => {
+    expect(toolTarget({ path: "/Users/dev/project/src/auth.ts" })).toBe("auth.ts");
+    expect(toolTarget({ path: "src/components/Button.tsx" })).toBe("Button.tsx");
+  });
+
+  it("extracts command, url, pattern, and query targets", () => {
+    expect(toolTarget({ command: "pnpm test" })).toBe("pnpm test");
+    expect(toolTarget({ url: "https://example.com/docs" })).toBe("https://example.com/docs");
+    expect(toolTarget({ pattern: "TODO" })).toBe("TODO");
+    expect(toolTarget({ query: "opencode plugin api" })).toBe("opencode plugin api");
+  });
+
+  it("truncates long non-path targets", () => {
+    expect(toolTarget({ command: "a".repeat(50) })).toBe(`${"a".repeat(31)}…`);
+  });
+
+  it("omits targets for missing, non-object, or empty inputs", () => {
+    expect(toolTarget(undefined)).toBeUndefined();
+    expect(toolTarget("streaming partial json")).toBeUndefined();
+    expect(toolTarget(null)).toBeUndefined();
+    expect(toolTarget({ path: "   " })).toBeUndefined();
+    expect(toolTarget({ unrelated: "value" })).toBeUndefined();
+  });
+});
+
+describe("toolActivity targets", () => {
+  it("attaches the target to running tools only", () => {
+    expect(
+      toolActivity([
+        { name: "edit", state: { status: "running", input: { path: "/x/src/app.ts" } } },
+        { name: "read", state: { status: "completed", input: { path: "/x/README.md" } } },
+      ]),
+    ).toEqual([
+      { name: "edit", status: "running", count: 1, target: "app.ts" },
+      { name: "read", status: "completed", count: 1 },
     ]);
   });
 });

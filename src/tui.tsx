@@ -10,7 +10,7 @@ import {
   contextUsage,
   costText,
   elapsedTime,
-  gitSummary,
+  gitStats,
   modelBadge,
   modelRef,
   projectNameFromPath,
@@ -97,7 +97,7 @@ function GitStatus(props: GitStatusProps) {
   });
 
   const dirty = () => files().length > 0;
-  const summary = () => gitSummary(files());
+  const stats = createMemo(() => gitStats(files()));
 
   return (
     <>
@@ -122,13 +122,15 @@ function GitStatus(props: GitStatusProps) {
       <Show when={!props.branch && dirty()}>
         <text fg={props.context.theme.text.feedback.warning.base}> *</text>
       </Show>
-      <Show when={props.stats && summary()}>
-        {(value) => (
-          <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
-            {" "}
-            {value()}
-          </text>
-        )}
+      <Show when={props.stats && stats().length > 0}>
+        <For each={stats()}>
+          {(segment) => (
+            <text flexShrink={0} fg={gitStatColor(props.context, segment.kind)} wrapMode="none">
+              {" "}
+              {segment.text}
+            </text>
+          )}
+        </For>
       </Show>
     </>
   );
@@ -148,7 +150,7 @@ function ToolActivity(props: ToolActivityProps) {
             {(activity) => (
               <text flexShrink={1} fg={toolColor(props.context, activity.status)} minWidth={0} truncate wrapMode="none">
                 {toolMark(activity.status)} {activity.name}
-                {activity.count > 1 ? ` ×${activity.count}` : ""}
+                {activity.target ? `: ${activity.target}` : activity.count > 1 ? ` ×${activity.count}` : ""}
               </text>
             )}
           </For>
@@ -233,6 +235,8 @@ function AgentActivity(props: AgentActivityProps) {
 
     return percent === undefined ? undefined : ` · Context ${percent}%`;
   };
+  const modelLabel = (agent: ReturnType<typeof agents>[number]) =>
+    modelBadge(agent.model, props.context.data.location.model.list(agent.location) ?? [], agent.model?.variant);
 
   return (
     <Show when={agents().length > 0}>
@@ -251,6 +255,7 @@ function AgentActivity(props: AgentActivityProps) {
                 wrapMode="none"
               >
                 ◐ {agent.agent ?? "subagent"}
+                <Show when={modelLabel(agent)}>{(badge) => ` ${badge()}`}</Show>
                 {agent.title ? `: ${agent.title}` : ""}
                 {` (${elapsedTime(props.now - agent.time.created)})`}
                 <Show when={usage(agent)}>{(text) => text()}</Show>
@@ -391,11 +396,28 @@ function Hud(props: HudProps) {
 
     void props.context.data.session.sync(sessionID);
     void props.context.data.session.message.sync(sessionID);
+    void props.context.data.session.permission.sync(sessionID).catch(() => {});
   });
 
   onMount(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     onCleanup(() => clearInterval(timer));
+  });
+
+  onMount(() => {
+    const syncPermissions = () => {
+      const sessionID = props.sessionID();
+      if (sessionID !== undefined) {
+        void props.context.data.session.permission.sync(sessionID).catch(() => {});
+      }
+    };
+
+    const stopAsked = props.context.data.on("permission.asked", syncPermissions);
+    const stopReplied = props.context.data.on("permission.replied", syncPermissions);
+    onCleanup(() => {
+      stopAsked();
+      stopReplied();
+    });
   });
 
   onMount(() => {
@@ -431,6 +453,10 @@ function Hud(props: HudProps) {
     }
 
     return props.context.data.session.message.list(current.id);
+  };
+  const pendingPermissions = () => {
+    const sessionID = props.sessionID();
+    return sessionID === undefined ? undefined : props.context.data.session.permission.list(sessionID);
   };
   const selectedModel = () => modelRef(session()?.model, messages());
   const models = createMemo(() => {
@@ -600,6 +626,11 @@ function Hud(props: HudProps) {
           />
         </Show>
       </box>
+      <Show when={(pendingPermissions() ?? []).length > 0}>
+        <text fg={props.context.theme.text.feedback.warning.base} wrapMode="none">
+          ! Permission: {pendingPermissions()?.[0]?.action}
+        </text>
+      </Show>
       <Show when={props.options.compaction}>
         <CompactionActivity
           context={props.context}
@@ -639,6 +670,14 @@ function toolMark(status: "completed" | "error" | "running"): string {
   if (status === "completed") return "✓";
   if (status === "error") return "!";
   return "◐";
+}
+
+// gitStatColor maps a git change segment to its theme token, matching claude-hud's
+// green additions, red deletions, and yellow modifications.
+function gitStatColor(context: Plugin.Context, kind: "added" | "deleted" | "modified") {
+  if (kind === "added") return context.theme.text.feedback.success.base;
+  if (kind === "deleted") return context.theme.text.feedback.error.base;
+  return context.theme.text.feedback.warning.base;
 }
 
 function isRunningShell(message: SessionMessage): message is ShellMessage {
