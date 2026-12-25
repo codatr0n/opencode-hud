@@ -43,18 +43,19 @@ The default HUD can show the following native TUI data:
 - Project folder name, branch, and dirty state. Local change totals are
   optional via `gitStats`.
 - Session title and elapsed session time, e.g. `⏱ 1h 37m`.
-- Session cost in USD when the provider reports pricing.
+- Session cost in USD, subagents included, when the provider reports pricing.
+- Output speed of the latest turn, e.g. `out: 42.0 tok/s`.
 - Session context usage, colored as it approaches the warning (80%) and
   critical (90%) thresholds, with a `compaction likely soon` warning, the
-  active compaction state, and a `Compactions: N` count once the session has
-  compacted.
+  active compaction state, and a `Compactions: N` count. The count covers the
+  messages OpenCode has loaded, so it can be low after reopening a long session.
 - Cumulative session tokens with an in/out/cache breakdown, on their own bottom row.
 - Prompt-cache hit rate for the latest turn, e.g. `Cache 99.9%`.
 - Up to two running shell commands and the four most recent tool activities.
 - The most recent failed tool for 15 seconds. A new user turn clears the
   failure row.
-- Up to three running subagents, including elapsed time and their own context
-  percentage.
+- Up to three running subagents, including their model, elapsed time, and
+  context percentage.
 - Optional Codex 5-hour and weekly usage limits.
 - Optional model badge with its variant, e.g. `[Opus 4.5 high]`. Disabled by
   default because the input line already shows the selected model.
@@ -80,9 +81,11 @@ package options in `~/.config/opencode/cli.json`:
         "cost": true,
         "git": true,
         "gitStats": true,
+        "layout": "expanded",
         "model": true,
         "session": true,
         "shell": true,
+        "speed": true,
         "tokens": true,
         "tools": true,
         "version": true
@@ -94,29 +97,50 @@ package options in `~/.config/opencode/cli.json`:
 
 | Option | Controls |
 | --- | --- |
-| `agents` | Running subagents, elapsed time, and context usage |
+| `agents` | Running subagents, their model, elapsed time, and context usage |
 | `cache` | Prompt-cache hit rate of the latest turn, e.g. `Cache 99.9%` |
 | `codexUsage` | Disabled by default. Set to `true` to show Codex 5-hour and weekly usage limits. |
-| `compaction` | Active compaction state and the 80% context warning |
+| `compaction` | Active compaction state, the `contextWarning` advisory, and the compaction count |
 | `context` | Current session context usage |
 | `contextCritical` | Context percentage at which the usage row turns red (default 90) |
 | `contextWarning` | Context percentage at which the usage row turns amber and the compaction warning appears (default 80) |
-| `cost` | Session cost in USD, hidden when the provider reports no pricing |
+| `cost` | Session cost in USD, subagents included, hidden when the provider reports no pricing |
 | `git` | Branch and dirty state |
 | `gitStats` | Disabled by default. Set to `true` to show local change totals (added/removed lines and file counts). |
+| `layout` | `expanded` (default) for detailed rows, or `compact` for a [single line](#compact-layout). |
 | `model` | Disabled by default. Set to `true` to show the model badge with its variant. |
 | `session` | Session title and elapsed session time |
 | `shell` | Running shell commands |
+| `speed` | Output speed of the latest turn, e.g. `out: 42.0 tok/s`. It measures streaming time only, like OpenCode's own rate, and excludes the wait for the first token and tool runs. |
 | `tokens` | Cumulative session tokens with an in/out/cache breakdown, on their own bottom row |
 | `tools` | Recent tool activity and brief tool-failure row |
 | `version` | Disabled by default. Set to `true` to show the OpenCode version, e.g. `OC v2.6.4`. |
+
+### Compact Layout
+
+With `"layout": "compact"`, the HUD uses one line:
+
+```text
+[Opus 4.5 high] opencode-hud | main * | Context 42% | $1.24 | out: 42.0 tok/s | ◐ 2 agents, 1 tool
+```
+
+The options above still turn each segment on or off. Activity is reduced to
+counts of running agents, shells, and tools, plus `◐ Compacting` and a failed
+tool. The title, session time, version, tokens, cache, and Codex segments are
+only available in the expanded layout. The context percentage changes color at
+the same thresholds, which replaces the separate compaction warning.
+
+### Built-in Footer
 
 OpenCode's built-in footer shows context tokens, percentage, cache, and cost on
 the right of the prompt row. To avoid duplicates, the HUD replaces that built-in
 contribution whenever `context`, `cache`, or `cost` is enabled (the default).
 Disable all three to keep the built-in footer. When the HUD replaces the footer,
 it re-renders the palette hint (`ctrl+p commands`) itself, following OpenCode's
-"Shortcut hints" setting (`prompt.hints` in `cli.json`, on by default).
+"Shortcut hints" setting (`prompt.hints` in `cli.json`, on by default), and the
+`esc exit shell mode` hint. The rest of the built-in footer has no HUD
+equivalent: the editor file label, the session goal, script, image, and video job
+counts, and anything other plugins add to `prompt.footer`.
 
 ## Local Development
 

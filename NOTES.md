@@ -55,6 +55,14 @@ content. The probe requests mode `0600` for newly created output files.
 12. OpenCode exposes no compaction threshold. The HUD's 80% warning is a
     conservative advisory based on the native context percentage; it must not
     be described as the point at which OpenCode will compact.
+13. The host unmounts the whole prompt, footer slots included, while a
+    permission request or form is pending. The HUD therefore cannot show a
+    pending permission. Read from the OpenCode 2.6.6 source, not seen live.
+14. Assistant messages expose `time.firstToken` and `time.streamed`. Output
+    speed must use them: `time.completed - time.created` also counts prompt
+    processing and tool runs.
+15. `session.cost(id)` includes subagents, while `session.get(id).cost` covers
+    only the session itself.
 
 ## Observed Runtime Data
 
@@ -85,6 +93,11 @@ tool state of `error`; the HUD rendered `! read failed` immediately and removed
 it after 16 seconds. A running explore subagent rendered its elapsed time and
 native context percentage. The test did not exercise the 80% compaction
 advisory.
+
+The expanded and compact layouts were probed against OpenCode 2.6.6 on
+2026-12-24 at 50 to 160 columns, with a copied session and a local fake model.
+Cost and output speed matched the values OpenCode displayed. Running tools,
+shell mode, and a completed compaction rendered correctly.
 
 ## Beta Risks
 

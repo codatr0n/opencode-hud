@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { loadShortcutHints } from "./cli-settings.js";
 import { type CodexUsage, codexUsageText, loadCodexUsage } from "./codex-usage.js";
 import {
+  activityCounts,
   cacheHitText,
   compactionWarning,
   contextPercent,
@@ -13,9 +14,11 @@ import {
   gitStats,
   modelBadge,
   modelRef,
+  outputSpeedText,
   projectNameFromPath,
   recentToolFailure,
   sessionTokensText,
+  singleLine,
   toolActivity,
 } from "./hud-format.js";
 import { type HudOptions, hudOptions, replacesBuiltInFooter } from "./hud-options.js";
@@ -43,13 +46,16 @@ type AgentActivityProps = {
 type HudProps = {
   readonly commandHint: boolean;
   readonly context: Plugin.Context;
+  readonly mode: "normal" | "shell";
   readonly options: HudOptions;
   readonly sessionID: () => string | undefined;
+  readonly showDetails: boolean;
 };
 
 const TOOL_HISTORY_MESSAGE_LIMIT = 32;
 const TOOL_HISTORY_PART_LIMIT = 24;
 const SESSION_TITLE_LIMIT = 32;
+const BRANCH_MIN_WIDTH = 12;
 const SHORTCUT_HINTS_REFRESH_MS = 5_000;
 const CODEX_USAGE_REFRESH_MS = 30 * 60 * 1_000;
 const CODEX_USAGE_TIMEOUT_MS = 10 * 1_000;
@@ -108,7 +114,7 @@ function GitStatus(props: GitStatusProps) {
             fg={
               dirty() ? props.context.theme.text.feedback.warning.base : props.context.theme.text.feedback.success.base
             }
-            minWidth={0}
+            minWidth={Math.min(branch().length, BRANCH_MIN_WIDTH)}
             truncate
             wrapMode="none"
           >
@@ -150,7 +156,8 @@ function ToolActivity(props: ToolActivityProps) {
             {(activity) => (
               <text flexShrink={1} fg={toolColor(props.context, activity.status)} minWidth={0} truncate wrapMode="none">
                 {toolMark(activity.status)} {activity.name}
-                {activity.target ? `: ${activity.target}` : activity.count > 1 ? ` ×${activity.count}` : ""}
+                {activity.target ? `: ${activity.target}` : ""}
+                {activity.count > 1 ? ` ×${activity.count}` : ""}
               </text>
             )}
           </For>
@@ -160,14 +167,14 @@ function ToolActivity(props: ToolActivityProps) {
   );
 }
 
-function ToolFailure(props: ToolActivityProps & { readonly now: number }) {
+function ToolFailure(props: ToolActivityProps & { readonly now: number; readonly separator?: boolean }) {
   const failure = () => recentToolFailure(latestToolParts(props.messages), props.now);
 
   return (
     <Show when={failure()}>
       {(tool) => (
-        <text fg={props.context.theme.text.feedback.error.base} wrapMode="none">
-          ! {tool().name} failed
+        <text flexShrink={0} fg={props.context.theme.text.feedback.error.base} wrapMode="none">
+          {props.separator ? " | " : ""}! {tool().name} failed
         </text>
       )}
     </Show>
@@ -215,17 +222,20 @@ function latestToolParts(messages: ToolActivityProps["messages"]) {
   return tools;
 }
 
+function runningAgents(context: Plugin.Context, sessionID: string) {
+  return context.data.session
+    .family(sessionID)
+    .map((id) => context.data.session.get(id))
+    .filter(
+      (agent): agent is NonNullable<typeof agent> =>
+        agent !== undefined && agent.id !== sessionID && agent.parentID !== undefined,
+    )
+    .filter((agent) => context.data.session.status(agent.id) === "running")
+    .sort((left, right) => right.time.updated - left.time.updated);
+}
+
 function AgentActivity(props: AgentActivityProps) {
-  const agents = () =>
-    props.context.data.session
-      .family(props.sessionID)
-      .map((id) => props.context.data.session.get(id))
-      .filter(
-        (agent): agent is NonNullable<typeof agent> =>
-          agent !== undefined && agent.id !== props.sessionID && agent.parentID !== undefined,
-      )
-      .filter((agent) => props.context.data.session.status(agent.id) === "running")
-      .sort((left, right) => right.time.updated - left.time.updated);
+  const agents = () => runningAgents(props.context, props.sessionID);
   const usage = (agent: ReturnType<typeof agents>[number]) => {
     const percent = contextPercent({
       model: agent.model,
@@ -276,7 +286,8 @@ function CompactionActivity(props: {
 }) {
   const compaction = () =>
     props.messages.findLast((message) => message.type === "compaction" && message.status === "running");
-  const count = () => props.messages.filter((message) => message.type === "compaction").length;
+  const count = () =>
+    props.messages.filter((message) => message.type === "compaction" && message.status === "completed").length;
 
   return (
     <>
@@ -324,13 +335,57 @@ function ShellActivity(props: {
                 truncate
                 wrapMode="none"
               >
-                ◐ {shell.command} ({elapsedTime(props.now - shell.time.created)})
+                ◐ {singleLine(shell.command)} ({elapsedTime(props.now - shell.time.created)})
               </text>
             )}
           </For>
         </box>
       </box>
     </Show>
+  );
+}
+
+// CompactActivity condenses the expanded activity rows into segments of the single compact line.
+function CompactActivity(props: {
+  readonly context: Plugin.Context;
+  readonly messages: ToolActivityProps["messages"];
+  readonly now: number;
+  readonly options: HudOptions;
+  readonly sessionID: string | undefined;
+}) {
+  const compacting = () =>
+    props.options.compaction &&
+    props.messages.some((message) => message.type === "compaction" && message.status === "running");
+  const counts = () =>
+    activityCounts({
+      agents: props.options.agents && props.sessionID ? runningAgents(props.context, props.sessionID).length : 0,
+      shells: props.options.shell ? props.messages.filter(isRunningShell).length : 0,
+      tools: props.options.tools
+        ? toolActivity(latestToolParts(props.messages))
+            .filter((activity) => activity.status === "running")
+            .reduce((total, activity) => total + activity.count, 0)
+        : 0,
+    });
+
+  return (
+    <>
+      <Show when={compacting()}>
+        <text flexShrink={0} fg={props.context.theme.text.action.primary.base} wrapMode="none">
+          {" | ◐ Compacting"}
+        </text>
+      </Show>
+      <Show when={counts()}>
+        {(text) => (
+          <text flexShrink={1} fg={props.context.theme.text.action.primary.base} minWidth={0} truncate wrapMode="none">
+            {" | "}
+            {text()}
+          </text>
+        )}
+      </Show>
+      <Show when={props.options.tools}>
+        <ToolFailure context={props.context} messages={props.messages} now={props.now} separator />
+      </Show>
+    </>
   );
 }
 
@@ -387,6 +442,7 @@ function CodexUsageStatus(props: { readonly context: Plugin.Context; readonly se
 function Hud(props: HudProps) {
   const [now, setNow] = createSignal(Date.now());
   const [hintsEnabled, setHintsEnabled] = createSignal(true);
+  const compact = () => props.options.layout === "compact";
 
   createEffect(() => {
     const sessionID = props.sessionID();
@@ -396,28 +452,11 @@ function Hud(props: HudProps) {
 
     void props.context.data.session.sync(sessionID);
     void props.context.data.session.message.sync(sessionID);
-    void props.context.data.session.permission.sync(sessionID).catch(() => {});
   });
 
   onMount(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     onCleanup(() => clearInterval(timer));
-  });
-
-  onMount(() => {
-    const syncPermissions = () => {
-      const sessionID = props.sessionID();
-      if (sessionID !== undefined) {
-        void props.context.data.session.permission.sync(sessionID).catch(() => {});
-      }
-    };
-
-    const stopAsked = props.context.data.on("permission.asked", syncPermissions);
-    const stopReplied = props.context.data.on("permission.replied", syncPermissions);
-    onCleanup(() => {
-      stopAsked();
-      stopReplied();
-    });
   });
 
   onMount(() => {
@@ -446,18 +485,25 @@ function Hud(props: HudProps) {
     return props.context.data.session.get(sessionID);
   };
 
-  const messages = () => {
+  const messages = createMemo(() => {
     const current = session();
     if (!current) {
       return [];
     }
 
-    return props.context.data.session.message.list(current.id);
-  };
-  const pendingPermissions = () => {
-    const sessionID = props.sessionID();
-    return sessionID === undefined ? undefined : props.context.data.session.permission.list(sessionID);
-  };
+    const list = props.context.data.session.message.list(current.id);
+    const reverted = current.revert?.messageID;
+    // Undone messages stay in the list until the next prompt.
+    return reverted === undefined
+      ? list
+      : list.slice(
+          0,
+          Math.max(
+            0,
+            list.findIndex((message) => message.id === reverted),
+          ),
+        );
+  });
   const selectedModel = () => modelRef(session()?.model, messages());
   const models = createMemo(() => {
     const current = session();
@@ -473,7 +519,7 @@ function Hud(props: HudProps) {
       return undefined;
     }
 
-    return projectNameFromPath(location.directory);
+    return projectNameFromPath(location.directory) ?? location.directory;
   });
   const branch = () => {
     const location = props.context.location;
@@ -507,7 +553,12 @@ function Hud(props: HudProps) {
 
     return elapsedTime(now() - current.time.created);
   });
-  const sessionCost = createMemo(() => costText(session()?.cost));
+  const sessionCost = createMemo(() => {
+    const sessionID = props.sessionID();
+    // The native total includes subagents; session().cost does not.
+    return sessionID === undefined ? undefined : costText(props.context.data.session.cost(sessionID));
+  });
+  const speed = createMemo(() => (props.options.speed ? outputSpeedText(messages()) : undefined));
   const sessionTokens = createMemo(() => sessionTokensText(session()?.tokens));
   const cacheHit = createMemo(() => cacheHitText(messages()));
   const context = createMemo(() => {
@@ -542,7 +593,7 @@ function Hud(props: HudProps) {
     <box flexDirection="column" flexShrink={1} minWidth={0} width="100%">
       <Show when={projectName()}>
         <box flexDirection="row" flexShrink={1} minWidth={0} width="100%">
-          <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0}>
+          <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
             <Show when={props.options.model && badge()}>
               {(text) => (
                 <text flexShrink={0} fg={props.context.theme.text.feedback.info.base} wrapMode="none">
@@ -554,12 +605,14 @@ function Hud(props: HudProps) {
               {projectName()}
             </text>
             <Show when={props.options.git && branch()}>
-              <text fg={props.context.theme.text.muted}>{" | "}</text>
+              <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                {" | "}
+              </text>
             </Show>
             <Show when={props.options.git}>
               <GitStatus branch={branch()} context={props.context} stats={props.options.gitStats} />
             </Show>
-            <Show when={props.options.session && sessionTitle()}>
+            <Show when={!compact() && props.options.session && sessionTitle()}>
               {(title) => (
                 <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
                   {" | "}
@@ -567,19 +620,27 @@ function Hud(props: HudProps) {
                 </text>
               )}
             </Show>
-            <Show when={props.options.version}>
+            <Show when={!compact() && props.options.version}>
               <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
                 {" | "}
                 {`OC v${props.context.app.version.replace(/^v/, "")}`}
               </text>
             </Show>
-            <Show when={props.options.session && sessionDuration()}>
+            <Show when={!compact() && props.options.session && sessionDuration()}>
               {(duration) => (
                 <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
                   {" | ⏱ "}
                   {duration()}
                 </text>
               )}
+            </Show>
+            <Show when={compact() && props.options.context && context()?.percent !== undefined}>
+              <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                {" | "}
+              </text>
+              <text flexShrink={0} fg={contextColor()} wrapMode="none">
+                Context {context()?.percent}%
+              </text>
             </Show>
             <Show when={props.options.cost && sessionCost()}>
               {(cost) => (
@@ -589,74 +650,111 @@ function Hud(props: HudProps) {
                 </text>
               )}
             </Show>
+            <Show when={speed()}>
+              {(text) => (
+                <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                  {" | "}
+                  {text()}
+                </text>
+              )}
+            </Show>
+            <Show when={compact()}>
+              <CompactActivity
+                context={props.context}
+                messages={messages()}
+                now={now()}
+                options={props.options}
+                sessionID={props.sessionID()}
+              />
+            </Show>
           </box>
-          <Show when={props.commandHint && hintsEnabled()}>
-            <text flexShrink={0} fg={props.context.theme.text.base} wrapMode="none">
-              {commandShortcut(props.context)}
-            </text>
-            <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
-              {" commands"}
-            </text>
+          <Show when={props.commandHint}>
+            <FooterHint
+              context={props.context}
+              enabled={hintsEnabled() && props.showDetails}
+              shell={props.mode === "shell"}
+            />
           </Show>
         </box>
       </Show>
-      <box flexDirection="row" flexShrink={1} minWidth={0}>
-        <Show when={props.options.context && context()?.text}>
-          {(text) => (
-            <text flexShrink={1} fg={contextColor()} minWidth={0} truncate wrapMode="none">
-              {text()}
-            </text>
-          )}
-        </Show>
-        <Show when={props.options.cache && cacheHit()}>
-          {(text) => (
-            <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
-              {" | "}
-              {text()}
-            </text>
-          )}
-        </Show>
-        <Show when={props.options.codexUsage}>
-          <CodexUsageStatus
+      <Show when={!compact()}>
+        <box flexDirection="row" flexShrink={1} minWidth={0}>
+          <Show when={props.options.context && context()?.text}>
+            {(text) => (
+              <text flexShrink={1} fg={contextColor()} minWidth={0} truncate wrapMode="none">
+                {text()}
+              </text>
+            )}
+          </Show>
+          <Show when={props.options.cache && cacheHit()}>
+            {(text) => (
+              <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+                {props.options.context && context()?.text ? " | " : ""}
+                {text()}
+              </text>
+            )}
+          </Show>
+          <Show when={props.options.codexUsage}>
+            <CodexUsageStatus
+              context={props.context}
+              separator={
+                (props.options.context && context()?.text !== undefined) ||
+                (props.options.cache && cacheHit() !== undefined)
+              }
+            />
+          </Show>
+        </box>
+        <Show when={props.options.compaction}>
+          <CompactionActivity
             context={props.context}
-            separator={
-              (props.options.context && context()?.text !== undefined) ||
-              (props.options.cache && cacheHit() !== undefined)
-            }
+            messages={messages()}
+            threshold={props.options.contextWarning}
+            usage={context()?.percent}
           />
         </Show>
-      </box>
-      <Show when={(pendingPermissions() ?? []).length > 0}>
-        <text fg={props.context.theme.text.feedback.warning.base} wrapMode="none">
-          ! Permission: {pendingPermissions()?.[0]?.action}
-        </text>
-      </Show>
-      <Show when={props.options.compaction}>
-        <CompactionActivity
-          context={props.context}
-          messages={messages()}
-          threshold={props.options.contextWarning}
-          usage={context()?.percent}
-        />
-      </Show>
-      <Show when={props.options.shell}>
-        <ShellActivity context={props.context} messages={messages()} now={now()} />
-      </Show>
-      <Show when={props.options.tools}>
-        <ToolActivity context={props.context} messages={messages()} />
-        <ToolFailure context={props.context} messages={messages()} now={now()} />
-      </Show>
-      <Show when={props.options.agents && props.sessionID()}>
-        {(id) => <AgentActivity context={props.context} now={now()} sessionID={id()} />}
-      </Show>
-      <Show when={props.options.tokens && sessionTokens()}>
-        {(text) => (
-          <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
-            {text()}
-          </text>
-        )}
+        <Show when={props.options.shell}>
+          <ShellActivity context={props.context} messages={messages()} now={now()} />
+        </Show>
+        <Show when={props.options.tools}>
+          <ToolActivity context={props.context} messages={messages()} />
+          <ToolFailure context={props.context} messages={messages()} now={now()} />
+        </Show>
+        <Show when={props.options.agents && props.sessionID()}>
+          {(id) => <AgentActivity context={props.context} now={now()} sessionID={id()} />}
+        </Show>
+        <Show when={props.options.tokens && sessionTokens()}>
+          {(text) => (
+            <text flexShrink={1} fg={props.context.theme.text.muted} minWidth={0} truncate wrapMode="none">
+              {text()}
+            </text>
+          )}
+        </Show>
       </Show>
     </box>
+  );
+}
+
+// FooterHint restores the built-in footer's key hint, which the HUD replaces.
+function FooterHint(props: { readonly context: Plugin.Context; readonly enabled: boolean; readonly shell: boolean }) {
+  const shortcut = () => {
+    if (props.shell) return "esc";
+    return props.enabled ? props.context.keymap.shortcuts("command.palette.show")[0] : undefined;
+  };
+
+  return (
+    <Show when={shortcut()}>
+      {(key) => (
+        <>
+          <text flexShrink={0} fg={props.context.theme.text.base} wrapMode="none">
+            {" "}
+            {key()}
+          </text>
+          <text flexShrink={0} fg={props.context.theme.text.muted} wrapMode="none">
+            {props.shell ? " exit shell mode" : " commands"}
+          </text>
+        </>
+      )}
+    </Show>
   );
 }
 
@@ -684,12 +782,6 @@ function isRunningShell(message: SessionMessage): message is ShellMessage {
   return message.type === "shell" && message.status === "running";
 }
 
-// commandShortcut returns the palette binding shown in the restored command hint.
-function commandShortcut(context: Plugin.Context): string {
-  const shortcuts = context.keymap.shortcuts("command.palette.show");
-  return shortcuts[0] ?? "ctrl+p";
-}
-
 function vcsInput(context: Plugin.Context): { readonly location: { readonly directory: string } } | undefined {
   const location = context.location;
   if (!location) {
@@ -706,8 +798,15 @@ export default Plugin.define({
     // The built-in footer shows context tokens, percentage, cache, and cost on the prompt row.
     // Replace the whole footer only when the HUD duplicates one of them.
     const replacesFooter = replacesBuiltInFooter(options);
-    const render = (input: { readonly sessionID?: string }) => (
-      <Hud commandHint={replacesFooter} context={context} options={options} sessionID={() => input.sessionID} />
+    const render = (input: Pick<HudProps, "mode" | "showDetails"> & { readonly sessionID?: string }) => (
+      <Hud
+        commandHint={replacesFooter}
+        context={context}
+        mode={input.mode}
+        options={options}
+        sessionID={() => input.sessionID}
+        showDetails={input.showDetails}
+      />
     );
 
     if (replacesFooter) {

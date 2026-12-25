@@ -18,6 +18,10 @@ export function shortcutHintsEnabled(config: unknown): boolean {
 }
 
 function cliSettingsPath(environment: NodeJS.ProcessEnv): string {
+  if (environment.OPENCODE_CONFIG_DIR) {
+    return join(environment.OPENCODE_CONFIG_DIR, "cli.json");
+  }
+
   const configHome = environment.XDG_CONFIG_HOME?.trim();
   const base = configHome !== undefined && configHome.length > 0 ? configHome : join(homedir(), ".config");
   return join(base, "opencode", "cli.json");
@@ -27,6 +31,7 @@ function cliSettingsPath(environment: NodeJS.ProcessEnv): string {
 // Returns undefined when the file is missing or unreadable, leaving the caller's default in place.
 export async function loadShortcutHints(environment: NodeJS.ProcessEnv = process.env): Promise<boolean | undefined> {
   try {
+    // shortcut: plain JSON only, use a JSONC parser if users comment their cli.json.
     const source = await readFile(cliSettingsPath(environment), "utf8");
     return shortcutHintsEnabled(JSON.parse(source) as unknown);
   } catch {

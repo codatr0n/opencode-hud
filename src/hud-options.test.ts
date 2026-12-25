@@ -15,9 +15,11 @@ describe("hudOptions", () => {
       cost: true,
       git: true,
       gitStats: false,
+      layout: "expanded",
       model: false,
       session: true,
       shell: true,
+      speed: true,
       tokens: true,
       tools: true,
       version: false,
@@ -36,6 +38,11 @@ describe("hudOptions", () => {
       model: true,
       gitStats: true,
     });
+  });
+
+  it("accepts the compact layout and defaults unknown layouts", () => {
+    expect(hudOptions({ layout: "compact", speed: true })).toMatchObject({ layout: "compact", speed: true });
+    expect(hudOptions({ layout: "tiny" }).layout).toBe("expanded");
   });
 
   it("accepts valid percentage thresholds and defaults invalid ones", () => {
@@ -58,5 +65,10 @@ describe("replacesBuiltInFooter", () => {
 
   it("keeps the built-in footer when no duplicated segment is enabled", () => {
     expect(replacesBuiltInFooter(hudOptions({ context: false, cache: false, cost: false }))).toBe(false);
+  });
+
+  it("ignores the cache segment in the compact layout, which does not show it", () => {
+    expect(replacesBuiltInFooter(hudOptions({ layout: "compact", context: false, cost: false }))).toBe(false);
+    expect(replacesBuiltInFooter(hudOptions({ layout: "compact" }))).toBe(true);
   });
 });

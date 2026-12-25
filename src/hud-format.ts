@@ -2,9 +2,12 @@ const BAR_WIDTH = 16;
 const BLOCK_EMPTY = "░";
 const BLOCK_FILLED = "█";
 const TOOL_FAILURE_VISIBLE_MS = 15_000;
+const MAX_DECODE_TOKENS_PER_SECOND = 3_000;
 
 export type AssistantMessage = {
+  readonly content?: readonly { readonly type: string; readonly text?: string }[];
   readonly model?: ModelRef;
+  readonly time?: { readonly created: number; readonly firstToken?: number; readonly streamed?: number };
   readonly tokens?: TokenUsage;
   readonly type: "assistant";
 };
@@ -22,7 +25,7 @@ export type ContextModel = {
   readonly providerID: string;
 };
 
-export type Message = AssistantMessage | { readonly type: string };
+export type Message = AssistantMessage | { readonly status?: string; readonly type: string };
 
 export type ModelRef = {
   readonly id: string;
@@ -115,7 +118,7 @@ function contextDetails(
     message.tokens.reasoning +
     message.tokens.cache.read +
     message.tokens.cache.write;
-  if (!nonNegative(used)) {
+  if (!positive(used)) {
     return undefined;
   }
 
@@ -145,7 +148,9 @@ export function modelBadge(
 
   const info = models.find((candidate) => candidate.providerID === model.providerID && candidate.id === model.id);
   const label = modelLabel(info, model.id);
-  const suffix = variant && variant.trim().length > 0 ? ` ${variant.trim()}` : "";
+  const name = variant?.trim();
+  // OpenCode stores "default" when no variant is selected and hides it in its own UI.
+  const suffix = name && name !== "default" ? ` ${name}` : "";
 
   return `[${label}${suffix}]`;
 }
@@ -176,7 +181,7 @@ export function sessionTokensText(tokens: TokenUsage | undefined): string | unde
   }
 
   const total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-  if (!nonNegative(total) || total <= 0) {
+  if (!positive(total)) {
     return undefined;
   }
 
@@ -185,21 +190,75 @@ export function sessionTokensText(tokens: TokenUsage | undefined): string | unde
 }
 
 // cacheHitText formats the prompt-cache hit rate of the latest assistant turn,
-// counting input tokens served from cache against fresh input.
+// counting prompt tokens served from cache against the whole prompt.
 export function cacheHitText(messages: readonly Message[]): string | undefined {
   const tokens = latestAssistantWithTokens(messages)?.tokens;
   if (!tokens) {
     return undefined;
   }
 
-  const denominator = tokens.cache.read + tokens.input;
-  if (!nonNegative(denominator) || denominator <= 0 || !nonNegative(tokens.cache.read)) {
+  const prompt = tokens.input + tokens.cache.read + tokens.cache.write;
+  if (!positive(prompt) || !nonNegative(tokens.cache.read)) {
     return undefined;
   }
 
-  const percent = (tokens.cache.read / denominator) * 100;
+  const percent = (tokens.cache.read / prompt) * 100;
   const text = percent.toFixed(1);
   return `Cache ${text === "100.0" ? "100" : text}%`;
+}
+
+// outputSpeedText formats the output speed of the latest turn with a streamed response,
+// following OpenCode's own tok/s: time waiting for the first token or running tools is excluded.
+export function outputSpeedText(messages: readonly Message[]): string | undefined {
+  let tokens = 0;
+  let milliseconds = 0;
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.type === "user" && tokens > 0) {
+      break;
+    }
+
+    if (message && isAssistant(message) && message.tokens && message.time?.streamed !== undefined) {
+      tokens += message.tokens.output + message.tokens.reasoning;
+      milliseconds += streamingTime(message, message.tokens, message.time.streamed);
+    }
+  }
+
+  return positive(tokens) && positive(milliseconds)
+    ? `out: ${(tokens / (milliseconds / 1_000)).toFixed(1)} tok/s`
+    : undefined;
+}
+
+// streamingTime counts from the first token, or from the request when tokens were generated before it:
+// hidden reasoning, or a buffered burst faster than any provider decodes.
+function streamingTime(message: AssistantMessage, tokens: TokenUsage, streamed: number): number {
+  const created = message.time?.created ?? streamed;
+  const firstToken = message.time?.firstToken ?? created;
+  const reasoning = (message.content ?? []).reduce(
+    (total, part) => total + (part.type === "reasoning" ? (part.text?.length ?? 0) : 0),
+    0,
+  );
+  const burst = tokens.output + tokens.reasoning > ((streamed - firstToken) / 1_000) * MAX_DECODE_TOKENS_PER_SECOND;
+
+  return Math.max(0, streamed - (burst || reasoning < tokens.reasoning ? created : firstToken));
+}
+
+// activityCounts summarizes running work for the compact layout.
+export function activityCounts(counts: {
+  readonly agents: number;
+  readonly shells: number;
+  readonly tools: number;
+}): string | undefined {
+  const parts = [
+    { count: counts.agents, label: "agent" },
+    { count: counts.shells, label: "shell" },
+    { count: counts.tools, label: "tool" },
+  ]
+    .filter(({ count }) => count > 0)
+    .map(({ count, label }) => `${count} ${label}${count === 1 ? "" : "s"}`);
+
+  return parts.length > 0 ? `◐ ${parts.join(", ")}` : undefined;
 }
 
 function modelLabel(info: ContextModel | undefined, fallback: string): string {
@@ -259,20 +318,16 @@ export function toolActivity(tools: readonly Tool[]): readonly ToolActivity[] {
     const status = tool.state.status === "streaming" || tool.state.status === "running" ? "running" : tool.state.status;
     const key = `${status}:${tool.name}`;
     const existing = activities.get(key);
-    if (existing) {
-      activities.delete(key);
-      activities.set(key, { ...existing, count: existing.count + 1 });
-      continue;
-    }
-
-    const target = status === "running" ? toolTarget(tool.state.input) : undefined;
-    activities.set(key, { name: tool.name, status, count: 1, target });
+    const target = (status === "running" ? toolTarget(tool.state.input) : undefined) ?? existing?.target;
+    activities.delete(key);
+    activities.set(key, { name: tool.name, status, count: (existing?.count ?? 0) + 1, target });
   }
 
   return [...activities.values()];
 }
 
-const TOOL_TARGET_KEYS = ["path", "command", "url", "pattern", "query"] as const;
+// "path" comes last: grep and glob also take one, but their pattern says more.
+const TOOL_TARGET_KEYS = ["command", "url", "pattern", "query", "path"] as const;
 const TOOL_TARGET_MAX_LENGTH = 32;
 
 // toolTarget extracts a short human-readable target (file, command, url) from a tool input object.
@@ -288,7 +343,7 @@ export function toolTarget(input: unknown): string | undefined {
       continue;
     }
 
-    const trimmed = value.trim();
+    const trimmed = singleLine(value);
     if (trimmed.length === 0) {
       continue;
     }
@@ -304,6 +359,11 @@ export function toolTarget(input: unknown): string | undefined {
   }
 
   return undefined;
+}
+
+// singleLine collapses whitespace so multi-line commands cannot break a HUD row.
+export function singleLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
 }
 
 function shortenValue(value: string, max: number): string {
@@ -339,11 +399,11 @@ function formatTokens(tokens: number): string {
     return `${tokens}`;
   }
 
-  if (tokens < 10_000) {
+  if (tokens < 9_950) {
     return `${(tokens / 1_000).toFixed(1)}k`;
   }
 
-  if (tokens < 1_000_000) {
+  if (tokens < 999_500) {
     return `${Math.round(tokens / 1_000)}k`;
   }
 
@@ -359,9 +419,14 @@ function latestAssistant(messages: readonly Message[]): AssistantMessage | undef
   }
 }
 
+// latestAssistantWithTokens stops at a completed compaction: older usage no longer describes the context.
 function latestAssistantWithTokens(messages: readonly Message[]): AssistantMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (message?.type === "compaction" && "status" in message && message.status === "completed") {
+      return undefined;
+    }
+
     if (message && isAssistant(message) && message.tokens) {
       return message;
     }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  activityCounts,
   type ContextInput,
   cacheHitText,
   compactionWarning,
@@ -11,6 +12,7 @@ import {
   gitStats,
   modelBadge,
   modelRef,
+  outputSpeedText,
   projectNameFromPath,
   recentToolFailure,
   sessionTokensText,
@@ -50,6 +52,10 @@ describe("modelBadge", () => {
     expect(modelBadge({ providerID: "anthropic", id: "claude-opus-4-5", variant: "high" }, models, "high")).toBe(
       "[Opus 4.5 high]",
     );
+  });
+
+  it("hides OpenCode's stored default variant", () => {
+    expect(modelBadge({ providerID: "anthropic", id: "claude-opus-4-5" }, models, "default")).toBe("[Opus 4.5]");
   });
 
   it("falls back to the model id without a matching catalog entry", () => {
@@ -101,6 +107,12 @@ describe("sessionTokensText", () => {
     ).toBe("Tokens 4.0M (in: 2.5M, out: 500k, cache: 1.0M)");
   });
 
+  it("moves to the next unit instead of rounding up to 1000k", () => {
+    expect(sessionTokensText({ input: 999_600, output: 9_960, reasoning: 0, cache: { read: 0, write: 0 } })).toBe(
+      "Tokens 1.0M (in: 1.0M, out: 10k, cache: 0)",
+    );
+  });
+
   it("omits empty, missing, and invalid totals", () => {
     expect(sessionTokensText(undefined)).toBeUndefined();
     expect(sessionTokensText({ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })).toBeUndefined();
@@ -125,6 +137,14 @@ describe("cacheHitText", () => {
         { type: "assistant", tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 100, write: 0 } } },
       ]),
     ).toBe("Cache 100%");
+  });
+
+  it("counts cache writes as misses", () => {
+    expect(
+      cacheHitText([
+        { type: "assistant", tokens: { input: 10, output: 0, reasoning: 0, cache: { read: 40, write: 50 } } },
+      ]),
+    ).toBe("Cache 40.0%");
   });
 
   it("omits the rate without tokens or without cache and input", () => {
@@ -248,6 +268,72 @@ describe("contextPercent", () => {
   });
 });
 
+describe("usage after compaction", () => {
+  const used = {
+    type: "assistant" as const,
+    tokens: { input: 92, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  };
+  const percent = (messages: ContextInput["messages"]) =>
+    contextPercent({
+      model: { providerID: "openai", id: "gpt-5.6" },
+      models: [{ providerID: "openai", id: "gpt-5.6", limit: { context: 100 } }],
+      messages,
+    });
+
+  it("drops usage recorded before a completed compaction", () => {
+    expect(percent([used, { type: "compaction", status: "completed" }])).toBeUndefined();
+    expect(percent([{ type: "compaction", status: "completed" }, used])).toBe(92);
+  });
+
+  it("keeps usage while a compaction runs or after it failed", () => {
+    expect(percent([used, { type: "compaction", status: "running" }])).toBe(92);
+    expect(percent([used, { type: "compaction", status: "failed" }])).toBe(92);
+  });
+});
+
+describe("outputSpeedText", () => {
+  const step = (output: number, time: { created: number; firstToken?: number; streamed?: number }, reasoning = 0) => ({
+    type: "assistant" as const,
+    time,
+    tokens: { input: 0, output, reasoning, cache: { read: 0, write: 0 } },
+  });
+
+  it("weights every step of the latest turn by its streaming time", () => {
+    expect(
+      outputSpeedText([
+        step(9_000, { created: 0, firstToken: 0, streamed: 10_000 }),
+        { type: "user" },
+        step(100, { created: 0, firstToken: 5_000, streamed: 6_000 }),
+        step(200, { created: 20_000, firstToken: 21_000, streamed: 25_000 }),
+      ]),
+    ).toBe("out: 60.0 tok/s");
+  });
+
+  it("keeps the previous turn until a new response has streamed", () => {
+    const previous = step(100, { created: 0, firstToken: 0, streamed: 2_000 });
+    expect(outputSpeedText([previous, { type: "user" }, step(5, { created: 3_000 })])).toBe("out: 50.0 tok/s");
+  });
+
+  it("counts from the request for bursts, hidden reasoning, and missing first tokens", () => {
+    expect(outputSpeedText([step(100, { created: 0, firstToken: 1_999, streamed: 2_000 })])).toBe("out: 50.0 tok/s");
+    expect(outputSpeedText([step(20, { created: 0, firstToken: 1_000, streamed: 2_000 }, 80)])).toBe("out: 50.0 tok/s");
+    expect(outputSpeedText([step(100, { created: 0, streamed: 2_000 })])).toBe("out: 50.0 tok/s");
+  });
+
+  it("omits the speed without a streamed response", () => {
+    expect(outputSpeedText([])).toBeUndefined();
+    expect(outputSpeedText([{ type: "assistant" }])).toBeUndefined();
+    expect(outputSpeedText([step(100, { created: 5, firstToken: 5, streamed: 5 })])).toBeUndefined();
+  });
+});
+
+describe("activityCounts", () => {
+  it("lists only running kinds with singular and plural labels", () => {
+    expect(activityCounts({ agents: 2, shells: 1, tools: 0 })).toBe("◐ 2 agents, 1 shell");
+    expect(activityCounts({ agents: 0, shells: 0, tools: 0 })).toBeUndefined();
+  });
+});
+
 describe("compactionWarning", () => {
   it("warns when context usage reaches the threshold", () => {
     expect(compactionWarning(79, 80)).toBe(false);
@@ -341,6 +427,11 @@ describe("toolTarget", () => {
     expect(toolTarget({ query: "opencode plugin api" })).toBe("opencode plugin api");
   });
 
+  it("prefers the pattern over the searched path and keeps commands on one line", () => {
+    expect(toolTarget({ path: "src", pattern: "TODO" })).toBe("TODO");
+    expect(toolTarget({ command: "cd app\n  pnpm test\n" })).toBe("cd app pnpm test");
+  });
+
   it("truncates long non-path targets", () => {
     expect(toolTarget({ command: "a".repeat(50) })).toBe(`${"a".repeat(31)}…`);
   });
@@ -365,6 +456,18 @@ describe("toolActivity targets", () => {
       { name: "edit", status: "running", count: 1, target: "app.ts" },
       { name: "read", status: "completed", count: 1 },
     ]);
+  });
+});
+
+describe("toolActivity repeated targets", () => {
+  it("keeps the count and shows the latest target", () => {
+    expect(
+      toolActivity([
+        { name: "read", state: { status: "running", input: { path: "a.ts" } } },
+        { name: "read", state: { status: "running", input: { path: "b.ts" } } },
+        { name: "read", state: { status: "streaming", input: "{" } },
+      ]),
+    ).toEqual([{ name: "read", status: "running", count: 3, target: "b.ts" }]);
   });
 });
 

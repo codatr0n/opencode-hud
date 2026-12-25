@@ -9,9 +9,11 @@ export type HudOptions = {
   readonly cost: boolean;
   readonly git: boolean;
   readonly gitStats: boolean;
+  readonly layout: "compact" | "expanded";
   readonly model: boolean;
   readonly session: boolean;
   readonly shell: boolean;
+  readonly speed: boolean;
   readonly tokens: boolean;
   readonly tools: boolean;
   readonly version: boolean;
@@ -31,9 +33,11 @@ const DEFAULT_OPTIONS: HudOptions = {
   cost: true,
   git: true,
   gitStats: false,
+  layout: "expanded",
   model: false,
   session: true,
   shell: true,
+  speed: true,
   tokens: true,
   tools: true,
   version: false,
@@ -52,9 +56,11 @@ export function hudOptions(options: Readonly<Record<string, unknown>>): HudOptio
     cost: enabled(options, "cost"),
     git: enabled(options, "git"),
     gitStats: enabled(options, "gitStats"),
+    layout: options.layout === "compact" ? "compact" : DEFAULT_OPTIONS.layout,
     model: enabled(options, "model"),
     session: enabled(options, "session"),
     shell: enabled(options, "shell"),
+    speed: enabled(options, "speed"),
     tokens: enabled(options, "tokens"),
     tools: enabled(options, "tools"),
     version: enabled(options, "version"),
@@ -64,9 +70,9 @@ export function hudOptions(options: Readonly<Record<string, unknown>>): HudOptio
 type BooleanOption = { [K in keyof HudOptions]: HudOptions[K] extends boolean ? K : never }[keyof HudOptions];
 
 // replacesBuiltInFooter reports whether the HUD duplicates the built-in footer's
-// context tokens, percentage, cache, or cost segments.
+// context tokens, percentage, cache, or cost segments. The compact layout has no cache segment.
 export function replacesBuiltInFooter(options: HudOptions): boolean {
-  return options.context || options.cache || options.cost;
+  return options.context || options.cost || (options.cache && options.layout === "expanded");
 }
 
 function enabled(options: Readonly<Record<string, unknown>>, name: BooleanOption): boolean {
