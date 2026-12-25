@@ -10,5 +10,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["src", ".opencode/plugins/tui", "probes"]
+  "include": ["src", ".opencode/plugins/opencode-hud", "probes"]
 }

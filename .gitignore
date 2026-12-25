@@ -1,3 +1,4 @@
 node_modules/
 opencode-hud-probe.json
 .DS_Store
+.idea
